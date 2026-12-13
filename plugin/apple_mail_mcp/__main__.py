@@ -108,7 +108,7 @@ def main():
 
         from apple_mail_mcp.connector import build_connector_server
 
-        asyncio.run(build_connector_server(mcp)).run()
+        asyncio.run(build_connector_server(mcp)).run(show_banner=False)
         return
 
     mcp.run()

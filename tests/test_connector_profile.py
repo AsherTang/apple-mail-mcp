@@ -107,7 +107,7 @@ class SchemaTests(unittest.TestCase):
         return self.tools[name].input_schema["properties"]
 
     def test_listing_and_search_default_small_and_without_bodies(self):
-        self.assertEqual(self.props("list_inbox_emails")["max_emails"]["default"], 20)
+        self.assertEqual(self.props("list_inbox_emails")["max_emails"]["default"], 10)
         self.assertIs(self.props("list_inbox_emails")["include_content"]["default"], False)
         self.assertEqual(self.props("search_emails")["limit"]["default"], 20)
         self.assertIs(self.props("search_emails")["include_content"]["default"], False)
@@ -187,11 +187,11 @@ class LimitEnforcementTests(unittest.TestCase):
     def test_list_inbox_default_and_cap_reach_applescript(self):
         with patch.object(inbox, "run_applescript", return_value="") as run_script:
             call("list_inbox_emails")
-            self.assertIn("currentIndex > 20", run_script.call_args[0][0])
+            self.assertIn("currentIndex > 10", run_script.call_args[0][0])
             result = call("list_inbox_emails", {"max_emails": 0})
-            self.assertIn("currentIndex > 100", run_script.call_args[0][0])
+            self.assertIn("currentIndex > 50", run_script.call_args[0][0])
         notice, _ = envelope(result)
-        self.assertIn("max_emails capped at 100", notice)
+        self.assertIn("max_emails capped at 50", notice)
 
     def test_update_status_never_applies_to_all(self):
         with patch.object(manage, "run_applescript", return_value="ok") as run_script:

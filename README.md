@@ -8,6 +8,10 @@
 [![MCP](https://img.shields.io/badge/MCP-Compatible-green.svg)](https://modelcontextprotocol.io)
 [![GitHub stars](https://img.shields.io/github/stars/patrickfreyer/apple-mail-mcp?style=social)](https://github.com/patrickfreyer/apple-mail-mcp/stargazers)
 
+> **Fork note (`connector` branch):** this fork adds a read-only **remote MCP connector** for Claude
+> (Streamable HTTP on 127.0.0.1, OAuth with passkey login, Tailscale Funnel, LaunchAgent).
+> See [docs/connector.zh-CN.md](docs/connector.zh-CN.md).
+
 ## Star History
 
 <a href="https://star-history.com/#patrickfreyer/apple-mail-mcp&Date">

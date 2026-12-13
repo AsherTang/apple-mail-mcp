@@ -46,3 +46,10 @@ archive/
 
 # Personal configuration examples (keep templates only)
 claude_desktop_config.json
+
+# Remote connector (Node gateway)
+connector/node_modules/
+connector/dist/
+connector/dist.new/
+connector/dist.old/
+connector/coverage/

@@ -1,0 +1,42 @@
+{
+  "name": "apple-mail-connector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Remote MCP gateway (Streamable HTTP + OAuth/passkey) for the read-only Apple Mail MCP server.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "NODE_NO_WARNINGS=1 jest",
+    "test:ci": "NODE_NO_WARNINGS=1 jest --coverage",
+    "lint": "biome check --write --unsafe && tsc --noEmit --project tsconfig.json",
+    "check": "pnpm run lint && pnpm run test:ci",
+    "connector": "node dist/http/main.js",
+    "connector:status": "node dist/http/admin.js status",
+    "connector:import-passkeys": "node dist/http/admin.js import-passkeys",
+    "connector:enroll": "node dist/http/admin.js enroll",
+    "connector:passkeys": "node dist/http/admin.js passkeys",
+    "connector:revoke-tokens": "node dist/http/admin.js revoke-tokens"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@simplewebauthn/browser": "^14.2.0",
+    "@simplewebauthn/server": "^14.2.0",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.2",
+    "@swc/core": "^1.15.43",
+    "@swc/jest": "^0.2.39",
+    "@types/express": "^5.0.6",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.1.0",
+    "jest": "^30.4.2",
+    "jest-environment-node": "30.4.1",
+    "typescript": "^6.0.3"
+  }
+}

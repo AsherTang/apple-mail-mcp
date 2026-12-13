@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, connector]
   pull_request:
 
 permissions:
@@ -55,3 +55,24 @@ jobs:
       # does a clean-venv install + import + entry-point check.
       - name: Verify the built wheel is installable & contains the package
         run: python scripts/verify_wheel.py
+
+  connector:
+    name: Remote connector gateway (Node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: connector
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: connector/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc --noEmit -p tsconfig.json
+      - run: pnpm exec biome ci .
+      - run: pnpm run test:ci
