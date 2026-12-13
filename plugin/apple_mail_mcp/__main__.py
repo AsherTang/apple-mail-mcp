@@ -75,7 +75,16 @@ def main():
         help="Only allow attaching files from inside DIR (repeatable). "
              "Adds to APPLE_MAIL_MCP_ATTACH_DIRS. Default: any file except secrets.",
     )
+    parser.add_argument(
+        "--connector",
+        action="store_true",
+        help="Serve the read-only connector profile: only the allow-listed "
+             "read/search/flag tools are registered, results are bounded and "
+             "wrapped as untrusted data. Requires --read-only.",
+    )
     args = parser.parse_args()
+    if args.connector and not args.read_only:
+        parser.error("--connector requires --read-only")
 
     server.READ_ONLY = args.read_only
     paths.configure(write_dirs=args.write_dir, attach_dirs=args.attach_dir)
@@ -93,6 +102,14 @@ def main():
     if args.read_only:
         for name in SEND_ONLY_TOOLS:
             _remove_tool(mcp, name)
+
+    if args.connector:
+        import asyncio
+
+        from apple_mail_mcp.connector import build_connector_server
+
+        asyncio.run(build_connector_server(mcp)).run()
+        return
 
     mcp.run()
 
