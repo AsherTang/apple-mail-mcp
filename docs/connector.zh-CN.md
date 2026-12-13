@@ -29,13 +29,14 @@ Claude（云端）──HTTPS──> Tailscale Funnel :8443 ──> 127.0.0.1:30
 | `get_email_thread` | 邮件线程 | 最多检查 50 封，上限 100 |
 | `read_email` | 取**一封**的正文 | 正文默认 2 万字，上限 10 万字 |
 | `list_email_attachments` | 附件名、类型、大小（不下载） | 1 封，上限 20 |
-| `update_email_status` | 标记已读/未读、加/去旗标 | 每次 10 封，上限 20；`apply_to_all` 被禁用 |
+| `update_email_status` | 标记已读/未读、加/去旗标 | 每次 10 封，上限 20（`message_ids` 也最多 20 个）；`apply_to_all` 被禁用 |
 
 发信、回复、转发、草稿、移动、删除、清空废纸篓、导出、保存附件、新建文件夹、同步账户、原始源码这些工具**都不注册**：
 连接器用的是一个单独的 FastMCP 实例，只把白名单里的工具加进去，启动时还会核对工具集合，多一个少一个都拒绝启动。
 网关启动时再核对一遍，调用时也只转发白名单里的名字。
 
-超出上限的参数会被压到上限，结果开头会注明「Connector limits applied」。
+超出上限的参数会被压到上限（写成字符串或小数也一样，比如 `"500"`），结果开头会注明「Connector limits applied」；不是整数的值直接拒绝。
+参数错误时只返回出错的参数名和错误类型，不回显参数值；Mail 忙或超时时返回固定的「Mail automation is busy」提示；其它异常只返回通用错误，详细信息写进本机日志。
 
 ## 邮件内容是不可信数据
 
@@ -124,6 +125,8 @@ cd connector && pnpm connector:passkeys
 3. 回到 Claude 的连接器设置，点「重新连接」，用新的 passkey 登录。
 
 **注册入口只能在这台 Mac 上生成，公网上没有任何注册入口。**
+
+**passkey 泄露时**：两个连接器各存一份公钥，删除要两边都做——在 EventKit 连接器目录运行 `pnpm connector:passkeys remove <id>`，在这里也运行一次，然后在 1Password 里删掉旧 passkey 再重新注册。
 只想让所有已登录的 Claude 失效（不动 passkey）：`pnpm connector:revoke-tokens`。
 
 ## 日常管理
@@ -141,7 +144,15 @@ cd connector && pnpm connector:passkeys
 | 公网健康检查 | `curl https://ex-mac-mini.tail15d049.ts.net:8443/healthz` |
 | 卸载（保留数据） | `scripts/connector/uninstall.sh` |
 
-日志里记录：启动信息、Mail 是否在运行、自动化权限检查结果、每次工具调用的名称/成败/耗时（**不记录参数和邮件内容**）、passkey 登录成功/失败及来源 IP、错误堆栈（只写日志，不返回给客户端）。
+日志里记录：
+
+- 访问日志：每个 HTTP 请求的方法、路径（不含 query，所以不会记下授权码）、状态码、耗时、来源 IP、User-Agent；
+- 启动信息、Mail 是否在运行、自动化权限检查结果；
+- 每次工具调用的名称、成败、耗时（不记录参数和邮件内容）；
+- passkey 登录成功/失败及来源 IP；
+- 错误堆栈（只写日志，不返回给客户端）。Python 后端出错时的异常信息可能带有 AppleScript 的报错文本（偶尔含搜索词），也只写在这份本机日志里。
+
+排查连不上时最有用的是访问日志：`grep -v 'ip=127.0.0.1' ~/Library/Logs/apple-mail-connector.log | tail -30`，能看到 Claude 的请求走到了哪一步（`/.well-known/…` → `/register` → `/authorize` → `/passkey/…` → `/token` → `/mcp`）。
 
 状态文件在 `~/Library/Application Support/apple-mail-connector/`（目录 0700，文件 0600）：
 
@@ -174,14 +185,14 @@ cd connector && pnpm connector:passkeys
 - 动态注册的客户端，回调地址只能是 Claude 的 `/api/mcp/auth_callback`。
 - passkey 接口按 IP 限流（每分钟 30 次）；内存里的待处理请求、注册的客户端数量都有上限；从未登录的客户端 24 小时后清理。
 - 后端用 `--read-only --connector` 启动，只注册白名单工具；网关再校验一次工具集合和每个结果的不可信封装。
-- 唯一能改动邮件状态的是已读/未读和旗标，每次最多 20 封，不能「全部应用」。
+- 唯一能改动邮件状态的是已读/未读和旗标，每次调用最多 20 封，`apply_to_all` 被禁用。但模型可以连续调用，宽泛的过滤条件（比如发件人只写 `@`）也算过滤条件，所以建议在 Claude 里把 `update_email_status` 设成「每次都询问」。
 
 ## 常见问题
 
 - **`connector:status` 显示自动化权限「被拒绝」**：系统设置 → 隐私与安全性 → 自动化 → node → 打开「Mail」，然后重启服务。
   如果列表里没有 node，可以运行 `tccutil reset AppleEvents`（会重置**所有**应用的自动化授权，其它应用下次也会重新询问），再重启服务，在弹窗里点「好」。
 - **显示「等待授权超时」**：Mac 屏幕上的权限弹窗没人点。去 Mac 前点「好」，再重启服务。
-- **工具返回「Mail automation is busy」**：Mail 同一时间只能处理一个 AppleScript 调用，稍后重试即可。
+- **工具返回「Mail automation is busy or Mail did not answer in time」**：Mail 同一时间只能处理一个 AppleScript 调用，或这次查询太大。稍后重试，或者缩小范围（指定账户、文件夹、日期）。
 - **工具很慢**：首次搜索、跨所有账户搜索、按正文搜索都比较慢。尽量指定 `account` 和 `mailbox`，或用发件人、日期过滤。
 - **授权页提示「已过期」**：登录页 10 分钟内有效。回到 Claude 重新点「连接」。
 - **Claude 提示连接失败**：先 `curl https://ex-mac-mini.tail15d049.ts.net:8443/healthz`。失败就看 `…/Tailscale funnel status` 和日志。

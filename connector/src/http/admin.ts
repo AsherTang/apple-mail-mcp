@@ -81,7 +81,16 @@ switch (command) {
       process.exitCode = 1;
       break;
     }
-    const added = passkeys.importPasskeys(source);
+    let added: number;
+    try {
+      added = passkeys.importPasskeys(source);
+    } catch (error) {
+      out(
+        `${file} 不是有效的 passkey 列表：${error instanceof Error ? error.message : String(error)}`,
+      );
+      process.exitCode = 1;
+      break;
+    }
     out(
       `从 ${file} 导入了 ${added} 个 passkey（已有的跳过）。现在共有 ${passkeys.list().length} 个。`,
     );

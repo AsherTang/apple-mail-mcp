@@ -33,7 +33,7 @@ web = {k: v for k, v in (cfg.get("Web") or {}).items() if k.endswith(f":{funnel_
 handlers = [h for site in web.values() for h in (site.get("Handlers") or {}).values()]
 ours = [h for h in handlers if h.get("Proxy") in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")]
 print("none" if not ours else "only" if len(ours) == len(handlers) and len(web) == 1 else "shared")
-' "$FUNNEL_PORT" "$PORT")"
+' "$FUNNEL_PORT" "$PORT")" || VERDICT=none
   case "$VERDICT" in
     none) echo "No Funnel route for this connector." ;;
     only)

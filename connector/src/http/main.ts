@@ -62,6 +62,8 @@ async function main(): Promise<void> {
   const python = config.python ?? join(repoRoot, '.venv', 'bin', 'python');
   const backend = new MailBackend({
     log,
+    // Re-checked on every restart of the Python process, not only at boot.
+    validateTools: assertBackendTools,
     connect: async () => {
       const transport = new StdioClientTransport({
         command: python,
@@ -96,7 +98,6 @@ async function main(): Promise<void> {
     },
   });
   await backend.start();
-  assertBackendTools(await backend.listTools());
 
   const { app, close } = createConnectorApp({
     config,

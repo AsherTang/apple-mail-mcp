@@ -87,7 +87,12 @@ export class MailApp {
   }
 
   async isRunning(): Promise<boolean> {
-    return (await this.run('/usr/bin/pgrep', ['-x', 'Mail'], 5000)).code === 0;
+    // Only this user's Mail: another logged-in user's copy is no use to us.
+    const uid = String(process.getuid?.() ?? '');
+    return (
+      (await this.run('/usr/bin/pgrep', ['-x', '-u', uid, 'Mail'], 5000))
+        .code === 0
+    );
   }
 
   /** Launches Mail in the background (no focus change) if it is not running. */

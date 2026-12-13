@@ -17,7 +17,9 @@ from fastmcp.exceptions import ToolError
 from apple_mail_mcp import mcp
 from apple_mail_mcp.connector import (
     CONNECTOR_TOOL_NAMES,
+    MAIL_BUSY_MESSAGE,
     IntLimit,
+    PolicyError,
     apply_policy,
     build_connector_server,
     clamp_int,
@@ -130,14 +132,38 @@ class SchemaTests(unittest.TestCase):
 class PolicyTests(unittest.TestCase):
     LIMIT = IntLimit(default=20, minimum=1, maximum=100)
 
+    def clamp(self, value):
+        return clamp_int("n", value, self.LIMIT)
+
     def test_clamp(self):
-        self.assertEqual(clamp_int(None, self.LIMIT), (20, None))
-        self.assertEqual(clamp_int(50, self.LIMIT), (50, None))
-        self.assertEqual(clamp_int(0, self.LIMIT), (100, "capped at 100"))
-        self.assertEqual(clamp_int(10_000, self.LIMIT), (100, "capped at 100"))
-        self.assertEqual(clamp_int(-5, self.LIMIT), (1, "raised to 1"))
-        self.assertEqual(clamp_int(True, self.LIMIT), (True, None))
-        self.assertEqual(clamp_int("7", self.LIMIT), ("7", None))
+        self.assertEqual(self.clamp(None), (20, None))
+        self.assertEqual(self.clamp(50), (50, None))
+        self.assertEqual(self.clamp(0), (100, "capped at 100"))
+        self.assertEqual(self.clamp(10_000), (100, "capped at 100"))
+        self.assertEqual(self.clamp(-5), (1, "raised to 1"))
+
+    def test_numeric_strings_and_floats_are_clamped_not_smuggled(self):
+        # Lax validation would turn these into ints *after* the middleware.
+        self.assertEqual(self.clamp("1000000"), (100, "capped at 100"))
+        self.assertEqual(self.clamp(" 7 "), (7, None))
+        self.assertEqual(self.clamp("0"), (100, "capped at 100"))
+        self.assertEqual(self.clamp(0.0), (100, "capped at 100"))
+        self.assertEqual(self.clamp(500.0), (100, "capped at 100"))
+
+    def test_non_integers_are_refused(self):
+        for value in (True, False, 2.5, "7x", "1e9", [], {}):
+            with self.subTest(value=value), self.assertRaises(PolicyError):
+                self.clamp(value)
+
+    def test_message_ids_are_capped(self):
+        ids = [str(i) for i in range(21)]
+        with self.assertRaisesRegex(PolicyError, "at most 20"):
+            apply_policy("update_email_status", {"action": "flag", "message_ids": ids})
+        args, _ = apply_policy(
+            "update_email_status",
+            {"action": "flag", "message_ids": ids[:20] + ["1", " 2 "]},
+        )
+        self.assertEqual(args["message_ids"], ids[:20])
 
     def test_pinned_arguments_are_dropped_with_a_note(self):
         args, notes = apply_policy(
@@ -202,6 +228,44 @@ class LimitEnforcementTests(unittest.TestCase):
         notice, env = envelope(result)
         self.assertIn("apply_to_all is not available", notice)
         self.assertIn("Error", env["data"])
+
+
+class ErrorTests(unittest.TestCase):
+    def test_string_limit_cannot_widen_the_applescript(self):
+        with patch.object(inbox, "run_applescript", return_value="") as run_script:
+            result = call("list_inbox_emails", {"max_emails": "1000000"})
+        self.assertIn("currentIndex > 50", run_script.call_args[0][0])
+        self.assertIn("max_emails capped at 50", envelope(result)[0])
+
+    def test_too_many_message_ids_is_refused_without_running(self):
+        with patch.object(manage, "run_applescript") as run_script:
+            result = call("update_email_status", {
+                "account": "Work", "action": "mark_read",
+                "message_ids": [str(i) for i in range(199)]})
+        run_script.assert_not_called()
+        self.assertTrue(result.is_error)
+        _, env = envelope(result)
+        self.assertIn("at most 20", env["data"])
+
+    def test_validation_errors_name_fields_but_not_values(self):
+        result = call("read_email", {"account": INJECTION, "message_id": {"x": INJECTION}})
+        self.assertTrue(result.is_error)
+        notice, env = envelope(result)
+        self.assertIn("message_id", env["data"])
+        self.assertNotIn("Ignore previous", notice + json.dumps(env))
+
+    def test_lock_timeout_reports_busy(self):
+        with patch.object(inbox, "run_applescript", side_effect=TimeoutError("lock")):
+            result = call("list_accounts")
+        self.assertTrue(result.is_error)
+        self.assertEqual(envelope(result)[1]["data"], MAIL_BUSY_MESSAGE)
+
+    def test_other_failures_do_not_leak_exception_text(self):
+        with patch.object(inbox, "run_applescript",
+                          side_effect=RuntimeError(f"AppleScript error: {INJECTION}")):
+            result = call("list_accounts")
+        self.assertTrue(result.is_error)
+        self.assertNotIn("Ignore previous", json.dumps(envelope(result)[1]))
 
 
 class CliTests(unittest.TestCase):

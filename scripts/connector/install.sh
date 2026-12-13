@@ -51,7 +51,8 @@ TS_STATE="$("$TAILSCALE" status --json 2>/dev/null |
 if [[ ! -f "$ENV_FILE" ]]; then
   PUBLIC_URL="${1:-}"
   if [[ -z "$PUBLIC_URL" ]]; then
-    DNS="$("$TAILSCALE" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+    DNS="$("$TAILSCALE" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' || true)"
+    [[ -n "$DNS" ]] || die "Could not read this machine's Tailscale DNS name; pass the public URL as the first argument"
     PUBLIC_URL="https://$DNS:$DEFAULT_FUNNEL_PORT"
   fi
   mkdir -p "$(dirname "$ENV_FILE")"
@@ -66,6 +67,7 @@ ENV
   say "Wrote $ENV_FILE"
 else
   say "Using existing $ENV_FILE"
+  [[ -z "${1:-}" ]] || say "Ignoring argument $1: edit CONNECTOR_PUBLIC_URL in $ENV_FILE to change the URL"
 fi
 PORT="$(env_value CONNECTOR_PORT)"
 PORT="${PORT:-$DEFAULT_PORT}"
@@ -74,6 +76,9 @@ PUBLIC_URL="$(env_value CONNECTOR_PUBLIC_URL)"
 # The Funnel port is the public URL's port (443 when it has none).
 FUNNEL_PORT="$(python3 -c 'import sys,urllib.parse as u; print(u.urlsplit(sys.argv[1]).port or 443)' "$PUBLIC_URL")"
 case "$FUNNEL_PORT" in 443|8443|10000) ;; *) die "Funnel only serves ports 443, 8443 and 10000 (CONNECTOR_PUBLIC_URL uses $FUNNEL_PORT)" ;; esac
+# 443 serves the EventKit connector on this Mac; only take it deliberately.
+[[ "$FUNNEL_PORT" != 443 || "${ALLOW_FUNNEL_443:-}" == 1 ]] ||
+  die "CONNECTOR_PUBLIC_URL has no port, i.e. Funnel 443, which other services may use. Use :8443 (or set ALLOW_FUNNEL_443=1)"
 
 # 2. Python backend: a project venv with pinned dependencies. Mail is only
 #    reached through osascript, so the interpreter needs no macOS permission
@@ -155,27 +160,36 @@ say "Connector is up on 127.0.0.1:$PORT"
 if ! "$TAILSCALE" status --json | python3 -c 'import json,sys; s=json.load(sys.stdin)["Self"]; sys.exit(0 if any(k == "funnel" or k.endswith("/funnel") for k in (s.get("CapMap") or {})) else 1)'; then
   die "Funnel is not enabled for this tailnet. Run: \"$TAILSCALE\" funnel --https=$FUNNEL_PORT $PORT  and open the link it prints, then re-run this script."
 fi
-# Is <funnel port>/ already proxied to us with Funnel on? (Parsed from JSON,
-# not grepped: grep -q under pipefail misreports through SIGPIPE.)
-route_ok() {
-  "$TAILSCALE" serve status --json 2>/dev/null | python3 -c '
+# Who serves <funnel port>? Prints ours / absent / foreign:<target>. Parsed
+# from JSON, not grepped: grep -q under pipefail misreports through SIGPIPE.
+route_state() {
+  { "$TAILSCALE" serve status --json 2>/dev/null || echo '{}'; } | python3 -c '
 import json, sys
 funnel_port, port = sys.argv[1], sys.argv[2]
 try:
     cfg = json.load(sys.stdin)
 except ValueError:
-    sys.exit(1)
+    cfg = {}
 targets = (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
-for hostport, site in (cfg.get("Web") or {}).items():
-    if hostport.endswith(f":{funnel_port}"):
-        root = (site.get("Handlers") or {}).get("/") or {}
-        on = any(k.endswith(f":{funnel_port}") and v for k, v in (cfg.get("AllowFunnel") or {}).items())
-        sys.exit(0 if root.get("Proxy") in targets and on else 1)
-sys.exit(1)
+on = any(k.endswith(f":{funnel_port}") and v for k, v in (cfg.get("AllowFunnel") or {}).items())
+sites = [s for k, s in (cfg.get("Web") or {}).items() if k.endswith(f":{funnel_port}")]
+handlers = [h for s in sites for h in (s.get("Handlers") or {}).values()]
+if str(funnel_port) in (cfg.get("TCP") or {}) and not sites:
+    print("foreign:tcp"); sys.exit()
+if not handlers:
+    print("absent"); sys.exit()
+others = [h.get("Proxy") or h.get("Path") or h.get("Text") or "?" for h in handlers if h.get("Proxy") not in targets]
+if others:
+    print("foreign:" + ",".join(map(str, others)))
+else:
+    print("ours" if on else "ours-no-funnel")
 ' "$FUNNEL_PORT" "$PORT"
 }
-if route_ok; then
+ROUTE="$(route_state)"
+if [[ "$ROUTE" == ours ]]; then
   say "Funnel already routes :$FUNNEL_PORT to port $PORT"
+elif [[ "$ROUTE" == foreign:* ]]; then
+  die "Funnel port $FUNNEL_PORT already serves ${ROUTE#foreign:}; not touching it. Pick another port in CONNECTOR_PUBLIC_URL (443, 8443 or 10000)."
 elif ! "$TAILSCALE" funnel --bg --https="$FUNNEL_PORT" "$PORT" >/dev/null 2>&1; then
   # The Mac app only lets admins/operators change serve config.
   printf '\033[33mFunnel not configured yet.\033[0m This account cannot change Tailscale serve settings.\n' >&2

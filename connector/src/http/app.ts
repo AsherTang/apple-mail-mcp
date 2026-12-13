@@ -45,6 +45,19 @@ export function createConnectorApp(deps: ConnectorAppDeps): {
   // Same guard as the SDK's createMcpExpressApp, but with our own body
   // parsers so the stricter /passkey limit actually applies.
   const app = express();
+  // Access log: method, path (never the query string, which can carry OAuth
+  // codes), status, duration, client IP and a short user agent.
+  const accessLog = deps.log ?? defaultLog;
+  app.use((req, res, next) => {
+    const started = Date.now();
+    res.on('finish', () => {
+      const ua = String(req.headers['user-agent'] ?? '-').slice(0, 60);
+      accessLog(
+        `${req.method} ${req.originalUrl.split('?')[0]} ${res.statusCode} ${Date.now() - started}ms ip=${req.ip} ua="${ua}"`,
+      );
+    });
+    next();
+  });
   app.use(
     hostHeaderValidation([config.publicUrl.hostname, 'localhost', '127.0.0.1']),
   );

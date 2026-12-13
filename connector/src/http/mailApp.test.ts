@@ -34,7 +34,12 @@ describe('MailApp.ensureRunning', () => {
   it('does nothing when Mail is running', async () => {
     const { app, calls } = setup(() => ok());
     await app.ensureRunning();
-    expect(calls).toEqual([{ file: '/usr/bin/pgrep', args: ['-x', 'Mail'] }]);
+    expect(calls).toEqual([
+      {
+        file: '/usr/bin/pgrep',
+        args: ['-x', '-u', String(process.getuid!()), 'Mail'],
+      },
+    ]);
   });
 
   it('launches Mail in the background and waits for it', async () => {

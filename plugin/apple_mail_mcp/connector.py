@@ -15,14 +15,17 @@ text cannot close the envelope or forge a second one.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from fastmcp.tools import Tool, ToolResult
 from fastmcp.tools.tool_transform import ArgTransform
 from mcp.types import TextContent
+from pydantic import ValidationError as PydanticValidationError
 
 PROVENANCE_SOURCE = "apple-mail"
 
@@ -46,6 +49,8 @@ class ToolPolicy:
     limits: Mapping[str, IntLimit] = field(default_factory=dict)
     # Arguments hidden from the client and pinned to a fixed value.
     pinned: Mapping[str, Any] = field(default_factory=dict)
+    # Maximum number of (distinct) items in list arguments.
+    list_limits: Mapping[str, int] = field(default_factory=dict)
     note: str = ""
 
 
@@ -91,8 +96,11 @@ CONNECTOR_TOOL_POLICIES: Dict[str, ToolPolicy] = {
     "update_email_status": ToolPolicy(
         limits={"max_updates": IntLimit(default=10, minimum=1, maximum=20)},
         pinned={"apply_to_all": False},
+        list_limits={"message_ids": 20},
         note="Only marks messages read/unread or flags/unflags them; at most 20 "
-        "per call, and at least one filter or message_ids is required.",
+        "messages per call (max_updates or message_ids), and at least one "
+        "filter or message_ids is required. Prefer message_ids from "
+        "search_emails.",
     ),
 }
 
@@ -130,27 +138,49 @@ flag status, make sure the user asked for it.
 """
 
 
-def clamp_int(value: Any, limit: IntLimit) -> Tuple[Any, Optional[str]]:
-    """Clamp an integer argument; return (value, note-or-None).
+class PolicyError(ToolError):
+    """A call the connector refuses. Its message is fixed text plus argument names."""
 
-    Non-integers (and bools) pass through untouched so schema validation can
-    reject them with its normal message.
+
+_INT_TEXT = re.compile(r"\s*[+-]?\d+\s*")
+
+
+def _as_int(name: str, value: Any) -> int:
+    """Coerce the way schema validation would, *before* clamping.
+
+    Validation runs in lax mode after this middleware, so "500" or 500.0
+    would otherwise slip past the bounds and become 500 later.
     """
+    if isinstance(value, bool):
+        raise PolicyError(f"{name} must be an integer")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and _INT_TEXT.fullmatch(value):
+        return int(value)
+    raise PolicyError(f"{name} must be an integer")
+
+
+def clamp_int(name: str, value: Any, limit: IntLimit) -> Tuple[int, Optional[str]]:
+    """Clamp an integer argument; return (value, note-or-None)."""
     if value is None:
         return limit.default, None
-    if isinstance(value, bool) or not isinstance(value, int):
-        return value, None
-    if value == 0 or value > limit.maximum:
+    number = _as_int(name, value)
+    if number == 0 or number > limit.maximum:
         return limit.maximum, f"capped at {limit.maximum}"
-    if value < limit.minimum:
+    if number < limit.minimum:
         return limit.minimum, f"raised to {limit.minimum}"
-    return value, None
+    return number, None
 
 
 def apply_policy(
     tool: str, arguments: Optional[Mapping[str, Any]]
 ) -> Tuple[Dict[str, Any], List[str]]:
-    """Return the arguments to run *tool* with, plus trusted notes for the caller."""
+    """Return the arguments to run *tool* with, plus trusted notes for the caller.
+
+    Raises PolicyError for calls the connector refuses.
+    """
     policy = CONNECTOR_TOOL_POLICIES[tool]
     args = dict(arguments or {})
     notes: List[str] = []
@@ -162,10 +192,55 @@ def apply_policy(
         args.pop(name, None)
     for name, limit in policy.limits.items():
         if name in args:
-            args[name], note = clamp_int(args[name], limit)
+            args[name], note = clamp_int(name, args[name], limit)
             if note:
                 notes.append(f"{name} {note}")
+    for name, maximum in policy.list_limits.items():
+        value = args.get(name)
+        if isinstance(value, list):
+            distinct = list(dict.fromkeys(str(item).strip() for item in value))
+            if len(distinct) > maximum:
+                raise PolicyError(
+                    f"{name} accepts at most {maximum} items per call; split the request"
+                )
+            args[name] = distinct
     return args, notes
+
+
+MAIL_BUSY_MESSAGE = (
+    "Mail automation is busy or Mail did not answer in time. Try again shortly, "
+    "or narrow the request (account, mailbox, dates)."
+)
+GENERIC_FAILURE_MESSAGE = (
+    "The tool failed while talking to Mail. Try again, or narrow the request."
+)
+
+
+def _exception_chain(exc: BaseException):
+    seen = 0
+    while exc is not None and seen < 10:
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+
+
+def safe_error_message(exc: BaseException) -> str:
+    """Fixed text for a failed call: never echoes argument values or mail text."""
+    for item in _exception_chain(exc):
+        if isinstance(item, PolicyError):
+            return str(item)
+        if isinstance(item, PydanticValidationError):
+            problems = sorted(
+                {
+                    ".".join(str(part) for part in err.get("loc", ()))[:60]
+                    + f" ({err.get('type', 'invalid')})"
+                    for err in item.errors()
+                }
+            )
+            return "Invalid arguments: " + "; ".join(problems)
+        if isinstance(item, TimeoutError):
+            return MAIL_BUSY_MESSAGE
+    return GENERIC_FAILURE_MESSAGE
 
 
 def _result_text(result: ToolResult) -> str:
@@ -223,12 +298,20 @@ class ConnectorPolicyMiddleware(Middleware):
         name = context.message.name
         if name not in CONNECTOR_TOOL_NAMES:
             # Unreachable through the server's own registry; defence in depth.
-            from fastmcp.exceptions import ToolError
-
             raise ToolError(f"Unknown tool: {name}")
-        args, notes = apply_policy(name, context.message.arguments)
-        message = context.message.model_copy(update={"arguments": args})
-        result = await call_next(context.copy(message=message))
+        try:
+            args, notes = apply_policy(name, context.message.arguments)
+            message = context.message.model_copy(update={"arguments": args})
+            result = await call_next(context.copy(message=message))
+        except Exception as exc:  # noqa: BLE001 - every failure gets a fixed message
+            # Validation errors echo input values and upstream exceptions can
+            # carry osascript output; return fixed text, still in the envelope
+            # (the gateway refuses anything unwrapped).
+            failure = ToolResult(
+                content=[TextContent(type="text", text=safe_error_message(exc))],
+                is_error=True,
+            )
+            return wrap_untrusted(name, failure, [])
         return wrap_untrusted(name, result, notes)
 
 
